@@ -1,0 +1,124 @@
+services:
+  web:
+    build: ./web
+    container_name: urbaneats-web
+    environment:
+      - NODE_ENV=production
+      - API_URL=http://api:4000
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - urbaneats-net
+
+  api:
+    build: ./api
+    container_name: urbaneats-api
+    ports:
+      - "4000:4000"
+    restart: unless-stopped
+    environment:
+      - DB_HOST=db
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_NAME=${DB_NAME}
+      - REDIS_HOST=cache
+      - REDIS_URL=redis://cache:6379
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+      queue:
+        condition: service_healthy
+    networks:
+      - urbaneats-net
+
+  db:
+    image: postgres:15-alpine
+    container_name: urbaneats-db
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_USER=${DB_USER}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_DB=${DB_NAME}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - urbaneats-net
+
+  cache:
+    image: redis:7-alpine
+    container_name: urbaneats-cache
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - urbaneats-net
+
+  queue:
+    image: rabbitmq:3-management-alpine
+    container_name: urbaneats-queue
+    ports:
+      - "15672:15672"
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - urbaneats-net
+
+  worker:
+    build: ./worker
+    container_name: urbaneats-worker
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
+    depends_on:
+      queue:
+        condition: service_healthy
+    cpus: 0.5
+    mem_limit: 256m
+    networks:
+      - urbaneats-net
+
+  proxy:
+    image: nginx:alpine
+    container_name: urbaneats-proxy
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost/ > /dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - urbaneats-net
+
+volumes:
+  db_data:
+
+networks:
+  urbaneats-net:
+    name: urbaneats-net
+    driver: bridge
